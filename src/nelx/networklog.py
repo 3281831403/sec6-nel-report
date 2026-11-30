@@ -57,10 +57,10 @@ def parse_nel(value):
         return dict(default)
     fields = {
         "report_to": None,
-        "max_age": 0,
+        "max_age": DEFAULT_MAX_AGE,
         "include_subdomains": False,
-        "success_fraction": 1.0,
-        "failure_fraction": 0.0,
+        "success_fraction": 0.0,
+        "failure_fraction": 1.0,
     }
     codes = []
     seen = set()
@@ -71,9 +71,11 @@ def parse_nel(value):
             continue
         if "=" in item:
             name, _, raw = item.partition("=")
-            key = name.strip()
+            key = name.strip().lower()
             token = raw.strip()
             if key in seen:
+                codes.append("duplicate-key")
+                invalid = True
                 continue
             seen.add(key)
             if key == "report_to":
@@ -81,7 +83,7 @@ def parse_nel(value):
                     codes.append("nel-invalid")
                     invalid = True
                     continue
-                fields["report_to"] = token
+                fields["report_to"] = token[1:-1]
             elif key == "max_age":
                 if not token.isdigit():
                     codes.append("nel-invalid")
@@ -95,19 +97,25 @@ def parse_nel(value):
                     codes.append("nel-invalid")
                     invalid = True
                     continue
+                if not 0.0 <= number <= 1.0:
+                    codes.append("fraction-invalid")
+                    continue
                 fields[key] = number
             else:
-                continue
+                codes.append("unknown-key")
         else:
-            key = item
+            key = item.lower()
             if key in seen:
+                codes.append("duplicate-key")
+                invalid = True
                 continue
             seen.add(key)
             if key == "include_subdomains":
                 fields["include_subdomains"] = True
             else:
-                continue
+                codes.append("unknown-key")
     if fields["report_to"] is None:
+        codes.append("report-to-missing")
         invalid = True
     if invalid:
         fields["max_age"] = 0
@@ -125,14 +133,18 @@ def sample_point(url):
     """Return the stable sampling point in [0, 1) for a request URL."""
     if not isinstance(url, str):
         raise ValueError("invalid url")
-    return (len(url) % 1000) / 1000.0
+    digest = 2166136261
+    for byte in url.encode("utf-8"):
+        digest ^= byte
+        digest = (digest * 16777619) & 0xFFFFFFFF
+    return (digest % 1000) / 1000.0
 
 
 def should_report(policy, url, failed):
     """Return whether one request produces a NEL report."""
     if not isinstance(policy, Mapping):
         raise ValueError("invalid policy")
-    if policy.get("max_age", 0) < 0:
+    if policy.get("max_age", 0) <= 0:
         return False
     fraction = policy["failure_fraction"] if failed else policy["success_fraction"]
     if fraction <= 0.0:
